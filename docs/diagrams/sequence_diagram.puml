@@ -1,0 +1,102 @@
+@startuml
+title Custom Firewall - Ruleset Build, Apply, Read, and Watch
+
+actor Application as App
+participant RulesetBuilder as Builder
+participant RuleBuilder as RuleBuilder
+participant FirewallClient as Client
+participant FirewallBackend as Backend
+participant NftBackend as Nft
+participant NetlinkSocket as Socket
+participant "libnftnl/libmnl" as NftLibs
+participant "Linux nf_tables" as Kernel
+
+== Build ruleset ==
+
+App -> Builder : table(Family::Inet, "cfw")
+Builder --> App : RulesetBuilder&
+App -> Builder : base_chain(..., Hook::Input, Policy::Drop)
+Builder --> App : RulesetBuilder&
+App -> Builder : rule(Family::Inet, "cfw", "input")
+Builder -> RuleBuilder : create
+Builder --> App : RuleBuilder
+App -> RuleBuilder : source("10.0.0.0/8")
+RuleBuilder --> App : RuleBuilder&
+App -> RuleBuilder : tcp()
+RuleBuilder --> App : RuleBuilder&
+App -> RuleBuilder : destination_port(443)
+RuleBuilder --> App : RuleBuilder&
+App -> RuleBuilder : accept()
+RuleBuilder --> App : RuleBuilder&
+App -> RuleBuilder : add()
+RuleBuilder -> Builder : add_rule(rule)
+Builder --> App : RulesetBuilder&
+App -> Builder : build()
+Builder --> App : Ruleset
+
+== Apply ruleset ==
+
+App -> Client : apply(ruleset)
+Client -> Backend : apply(ruleset)
+Backend -> Nft : virtual dispatch
+Nft -> Nft : validate_supported(ruleset)
+
+alt supported tables/chains only
+  loop tables
+    Nft -> NftLibs : nftnl_table_*()
+    Nft -> Socket : send(netlink message)
+    Socket -> NftLibs : mnl_socket_sendto()
+    NftLibs -> Kernel : NFT_MSG_NEWTABLE
+    Kernel --> NftLibs : ACK
+    NftLibs --> Socket : recv ACK
+  end
+  loop chains
+    Nft -> NftLibs : nftnl_chain_*()
+    Nft -> Socket : send(netlink message)
+    Socket -> NftLibs : mnl_socket_sendto()
+    NftLibs -> Kernel : NFT_MSG_NEWCHAIN
+    Kernel --> NftLibs : ACK
+    NftLibs --> Socket : recv ACK
+  end
+else rule expressions requested
+  Nft --> Client : UnsupportedError
+  Client --> App : exception
+end
+
+== Read rules ==
+
+App -> Client : read(selector)
+Client -> Backend : read(selector)
+Backend -> Nft : virtual dispatch
+Nft -> Socket : send(NFT_MSG_GETRULE)
+Socket -> NftLibs : mnl_socket_sendto()
+NftLibs -> Kernel : dump rules
+Kernel --> NftLibs : rule messages
+NftLibs --> Socket : recv messages
+Socket --> Nft : buffers
+Nft -> Nft : parse_rule()
+Nft --> Client : vector<Rule>
+Client --> App : vector<Rule>
+
+== Watch changes ==
+
+App -> Client : watch(options, handler)
+Client -> Backend : watch(options, handler)
+Backend -> Nft : virtual dispatch
+Nft -> Socket : bind(NFNLGRP_NFTABLES)
+
+loop until stop_watch()
+  Kernel --> NftLibs : nftables event
+  NftLibs --> Socket : recv event
+  Socket --> Nft : event buffer
+  Nft -> Nft : event_callback()
+  Nft -> App : handler(RuleChange)
+end
+
+App -> Client : stop_watch()
+Client -> Backend : stop_watch()
+Backend -> Nft : virtual dispatch
+Nft -> Nft : clear watching flag and join thread
+
+@enduml
+

@@ -12,6 +12,9 @@ The Linux backend uses `libnftnl` and `libmnl`, the low-level Netfilter userspac
 - `src/backend.hpp`: backend interface hidden from consumers.
 - `src/linux/nft_backend.cpp`: Linux nftables backend using libnftnl/libmnl.
 - `src/null_backend.cpp`: buildable fallback for non-Linux hosts.
+- `docs/diagrams/class_diagram.puml`: PlantUML class diagram.
+- `docs/diagrams/component_diagram.puml`: PlantUML component diagram.
+- `docs/diagrams/sequence_diagram.puml`: PlantUML sequence diagram.
 
 The intended flow is:
 

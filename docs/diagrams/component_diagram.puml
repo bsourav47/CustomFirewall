@@ -1,0 +1,65 @@
+@startuml
+title Custom Firewall - Component Diagram
+
+skinparam componentStyle rectangle
+skinparam linetype ortho
+
+actor "Application" as App
+
+package "custom_firewall public API" {
+  [FirewallClient] as Client
+  [RulesetBuilder] as Builder
+  [Rule Model] as Model
+}
+
+package "custom_firewall internals" {
+  interface "FirewallBackend" as Backend
+  [Default Backend Factory] as Factory
+}
+
+package "Linux backend" {
+  [NftBackend] as NftBackend
+  [NetlinkSocket] as NetlinkSocket
+  [nftables Object Mapping] as Mapping
+}
+
+package "Fallback backend" {
+  [NullBackend] as NullBackend
+}
+
+package "Linux userspace libraries" {
+  [libnftnl] as Libnftnl
+  [libmnl] as Libmnl
+}
+
+node "Linux kernel" {
+  [nf_tables] as NfTables
+  [NETLINK_NETFILTER] as Netlink
+}
+
+App --> Builder : creates Ruleset
+App --> Client : apply/read/watch
+Builder --> Model
+Client --> Model
+Client --> Backend
+Factory --> Backend
+
+NftBackend ..|> Backend
+NullBackend ..|> Backend
+
+NftBackend --> Mapping
+NftBackend --> NetlinkSocket
+Mapping --> Libnftnl
+NetlinkSocket --> Libmnl
+Libnftnl --> Netlink
+Libmnl --> Netlink
+Netlink --> NfTables
+
+note right of Factory
+  CMake selects NftBackend on Linux
+  when libnftnl/libmnl are enabled.
+  Other builds use NullBackend.
+end note
+
+@enduml
+

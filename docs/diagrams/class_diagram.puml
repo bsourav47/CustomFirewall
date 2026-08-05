@@ -1,0 +1,196 @@
+@startuml
+title Custom Firewall - Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+
+namespace custom_firewall {
+
+enum Family {
+  Inet
+  IPv4
+  IPv6
+  Bridge
+  Arp
+}
+
+enum Hook {
+  Prerouting
+  Input
+  Forward
+  Output
+  Postrouting
+}
+
+enum ChainType {
+  Filter
+  Nat
+  Route
+}
+
+enum Policy {
+  Accept
+  Drop
+}
+
+enum Verdict {
+  Accept
+  Drop
+  Reject
+}
+
+enum L4Protocol {
+  Tcp
+  Udp
+  Icmp
+  Icmpv6
+}
+
+class Cidr {
+  +address: string
+  +prefix: uint8_t
+}
+
+class PortRange {
+  +first: uint16_t
+  +last: uint16_t
+}
+
+class IpMatch {
+  +source: optional<Cidr>
+  +destination: optional<Cidr>
+}
+
+class TransportMatch {
+  +protocol: L4Protocol
+  +source_port: optional<PortRange>
+  +destination_port: optional<PortRange>
+}
+
+class Rule {
+  +family: Family
+  +table: string
+  +chain: string
+  +matches: vector<Match>
+  +verdict: Verdict
+  +handle: optional<uint64_t>
+  +comment: optional<string>
+}
+
+class Table {
+  +family: Family
+  +name: string
+}
+
+class Chain {
+  +family: Family
+  +table: string
+  +name: string
+  +type: optional<ChainType>
+  +hook: optional<Hook>
+  +priority: optional<int>
+  +policy: optional<Policy>
+}
+
+class Ruleset {
+  +tables: vector<Table>
+  +chains: vector<Chain>
+  +rules: vector<Rule>
+}
+
+class RulesetSelector {
+  +family: optional<Family>
+  +table: optional<string>
+  +chain: optional<string>
+}
+
+class RuleChange {
+  +kind: ChangeKind
+  +rule: Rule
+}
+
+class WatchOptions {
+  +family: optional<Family>
+  +poll_timeout: milliseconds
+}
+
+interface FirewallBackend {
+  +apply(ruleset: Ruleset): void
+  +read(selector: RulesetSelector): vector<Rule>
+  +watch(options: WatchOptions, handler: ChangeHandler): void
+  +stop_watch(): void
+}
+
+class FirewallClient {
+  -backend_: unique_ptr<FirewallBackend>
+  +apply(ruleset: Ruleset): void
+  +read(selector: RulesetSelector): vector<Rule>
+  +watch(options: WatchOptions, handler: ChangeHandler): void
+  +stop_watch(): void
+}
+
+class RulesetBuilder {
+  -ruleset_: Ruleset
+  +table(family: Family, name: string): RulesetBuilder&
+  +base_chain(...): RulesetBuilder&
+  +chain(family: Family, table: string, name: string): RulesetBuilder&
+  +rule(family: Family, table: string, chain: string): RuleBuilder
+  +add_rule(rule: Rule): RulesetBuilder&
+  +build(): Ruleset
+  +take(): Ruleset
+}
+
+class RuleBuilder {
+  -owner_: RulesetBuilder*
+  -rule_: Rule
+  +source(cidr: string): RuleBuilder&
+  +destination(cidr: string): RuleBuilder&
+  +tcp(): RuleBuilder&
+  +udp(): RuleBuilder&
+  +source_port(port: uint16_t): RuleBuilder&
+  +destination_port(port: uint16_t): RuleBuilder&
+  +accept(): RuleBuilder&
+  +drop(): RuleBuilder&
+  +reject(): RuleBuilder&
+  +comment(value: string): RuleBuilder&
+  +add(): RulesetBuilder&
+  +build(): Rule
+}
+
+class NftBackend {
+  -watching_: atomic_bool
+  -watch_thread_: thread
+  +apply(ruleset: Ruleset): void
+  +read(selector: RulesetSelector): vector<Rule>
+  +watch(options: WatchOptions, handler: ChangeHandler): void
+  +stop_watch(): void
+}
+
+class NullBackend {
+  +apply(ruleset: Ruleset): void
+  +read(selector: RulesetSelector): vector<Rule>
+  +watch(options: WatchOptions, handler: ChangeHandler): void
+  +stop_watch(): void
+}
+
+Ruleset *-- Table
+Ruleset *-- Chain
+Ruleset *-- Rule
+Rule *-- IpMatch
+Rule *-- TransportMatch
+IpMatch *-- Cidr
+TransportMatch *-- PortRange
+
+FirewallClient *-- FirewallBackend
+NftBackend ..|> FirewallBackend
+NullBackend ..|> FirewallBackend
+
+RulesetBuilder *-- Ruleset
+RuleBuilder *-- Rule
+RulesetBuilder ..> RuleBuilder : creates
+RuleBuilder ..> RulesetBuilder : add()
+
+}
+
+@enduml
+
