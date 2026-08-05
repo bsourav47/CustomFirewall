@@ -48,6 +48,12 @@ auto ruleset = RulesetBuilder {}
 firewall.apply(ruleset);
 ```
 
+## Diagrams
+
+- [Class diagram source](docs/diagrams/class_diagram.puml) / [PNG](docs/diagrams/class_diagram.png)
+- [Component diagram source](docs/diagrams/component_diagram.puml) / [PNG](docs/diagrams/component_diagram.png)
+- [Sequence diagram source](docs/diagrams/sequence_diagram.puml) / [PNG](docs/diagrams/sequence_diagram.png)
+
 ## Build On Linux
 
 Install dependencies:
