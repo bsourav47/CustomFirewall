@@ -73,6 +73,18 @@ ctest --test-dir build
 Applying firewall rules requires the usual nftables privileges, normally `CAP_NET_ADMIN` or root.
 The nftables backend is Linux-only because it includes kernel Netfilter headers and links to `libnftnl`/`libmnl`.
 
+## Runtime Example
+
+The example app creates a disposable `inet cfw_test` table with an `output` chain and two DNS allow rules.
+
+```sh
+sudo ./build/custom_firewall_apply_example
+sudo nft list table inet cfw_test
+sudo nft delete table inet cfw_test
+```
+
+Run it only on a host where changing nftables state is acceptable.
+
 ## Current Backend Scope
 
 The backend implements the library boundary, table creation, chain creation, rule creation, rule dump parsing for table/chain/handle metadata, and nftables event subscription. Rule creation supports:
