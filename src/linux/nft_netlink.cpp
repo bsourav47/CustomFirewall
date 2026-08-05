@@ -12,7 +12,10 @@ namespace custom_firewall::linux_backend {
 
 namespace {
 
-constexpr auto kBufferSize = MNL_SOCKET_BUFFER_SIZE;
+size_t socket_buffer_size()
+{
+    return static_cast<size_t>(MNL_SOCKET_BUFFER_SIZE);
+}
 
 } // namespace
 
@@ -63,7 +66,7 @@ void NetlinkSocket::send(const void* data, size_t size)
 
 std::vector<char> NetlinkSocket::receive()
 {
-    std::vector<char> buffer(kBufferSize);
+    std::vector<char> buffer(socket_buffer_size());
     const int bytes = mnl_socket_recvfrom(socket_, buffer.data(), buffer.size());
     if (bytes < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
