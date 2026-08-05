@@ -118,6 +118,18 @@ RuleBuilder& RuleBuilder::udp()
     return *this;
 }
 
+RuleBuilder& RuleBuilder::icmp()
+{
+    transport_match(L4Protocol::Icmp);
+    return *this;
+}
+
+RuleBuilder& RuleBuilder::icmpv6()
+{
+    transport_match(L4Protocol::Icmpv6);
+    return *this;
+}
+
 RuleBuilder& RuleBuilder::source_port(uint16_t port)
 {
     transport_match().source_port = one_port(port);

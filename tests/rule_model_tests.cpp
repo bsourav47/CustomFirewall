@@ -44,5 +44,27 @@ int main()
     assert(transport.destination_port->first == 443);
     assert(transport.destination_port->last == 443);
 
+    auto dns_rule = RulesetBuilder {}
+        .rule(Family::Inet, "cfw", "input")
+            .udp()
+            .destination_port(53)
+            .accept()
+            .add()
+        .build()
+        .rules[0];
+    const auto& dns_transport = std::get<TransportMatch>(dns_rule.matches[0]);
+    assert(dns_transport.protocol == L4Protocol::Udp);
+    assert(dns_transport.destination_port->first == 53);
+
+    auto ping_rule = RulesetBuilder {}
+        .rule(Family::IPv4, "cfw", "input")
+            .icmp()
+            .accept()
+            .add()
+        .build()
+        .rules[0];
+    const auto& ping_transport = std::get<TransportMatch>(ping_rule.matches[0]);
+    assert(ping_transport.protocol == L4Protocol::Icmp);
+
     return 0;
 }

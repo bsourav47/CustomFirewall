@@ -4,14 +4,25 @@
 #include "nft_netlink.hpp"
 
 #include <atomic>
+#include <array>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <memory>
 #include <thread>
+#include <type_traits>
 
+#include <arpa/inet.h>
 #include <libmnl/libmnl.h>
 #include <libnftnl/chain.h>
+#include <libnftnl/expr.h>
 #include <libnftnl/rule.h>
 #include <libnftnl/table.h>
+#include <libnftnl/udata.h>
+#include <netinet/in.h>
+#include <netinet/ip.h>
+#include <netinet/ip6.h>
 #include <linux/netfilter.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nfnetlink.h>
@@ -80,12 +91,397 @@ uint32_t nft_verdict(Verdict verdict)
     return NF_ACCEPT;
 }
 
+int cmp_op_equal()
+{
+    return NFT_CMP_EQ;
+}
+
+int cmp_op_greater_equal()
+{
+    return NFT_CMP_GTE;
+}
+
+int cmp_op_less_equal()
+{
+    return NFT_CMP_LTE;
+}
+
+struct NftRuleDeleter {
+    void operator()(struct nftnl_rule* rule) const
+    {
+        if (rule != nullptr) {
+            nftnl_rule_free(rule);
+        }
+    }
+};
+
+struct NftUdataDeleter {
+    void operator()(struct nftnl_udata_buf* udata) const
+    {
+        if (udata != nullptr) {
+            nftnl_udata_buf_free(udata);
+        }
+    }
+};
+
+using NftRulePtr = std::unique_ptr<struct nftnl_rule, NftRuleDeleter>;
+using NftUdataPtr = std::unique_ptr<struct nftnl_udata_buf, NftUdataDeleter>;
+
+struct ParsedCidr {
+    int address_family = AF_UNSPEC;
+    std::array<uint8_t, 16> bytes {};
+    uint8_t prefix = 0;
+};
+
+struct RegisterAllocator {
+    uint32_t next = NFT_REG_1;
+
+    uint32_t allocate()
+    {
+        if (next > NFT_REG_4) {
+            throw UnsupportedError("rule requires more nftables registers than this encoder supports");
+        }
+
+        return next++;
+    }
+};
+
 void send_one(struct nlmsghdr* nlh, uint32_t sequence)
 {
     NetlinkSocket socket;
     socket.bind();
     socket.send(nlh, nlh->nlmsg_len);
     linux_backend::check_ack(socket, sequence);
+}
+
+struct nftnl_expr* allocate_expr(const char* name)
+{
+    auto* expr = nftnl_expr_alloc(name);
+    if (expr == nullptr) {
+        throw Error(std::string("nftnl_expr_alloc failed for ") + name);
+    }
+    return expr;
+}
+
+void add_payload_expr(
+    struct nftnl_rule* raw,
+    uint32_t dreg,
+    uint32_t base,
+    uint32_t offset,
+    uint32_t length)
+{
+    auto* expr = allocate_expr("payload");
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_PAYLOAD_BASE, base);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_PAYLOAD_DREG, dreg);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_PAYLOAD_OFFSET, offset);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_PAYLOAD_LEN, length);
+    nftnl_rule_add_expr(raw, expr);
+}
+
+void add_meta_expr(struct nftnl_rule* raw, uint32_t dreg, uint32_t key)
+{
+    auto* expr = allocate_expr("meta");
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_META_KEY, key);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_META_DREG, dreg);
+    nftnl_rule_add_expr(raw, expr);
+}
+
+void add_cmp_expr(
+    struct nftnl_rule* raw,
+    uint32_t sreg,
+    uint32_t op,
+    const void* data,
+    uint32_t length)
+{
+    auto* expr = allocate_expr("cmp");
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_CMP_SREG, sreg);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_CMP_OP, op);
+    nftnl_expr_set(expr, NFTNL_EXPR_CMP_DATA, data, length);
+    nftnl_rule_add_expr(raw, expr);
+}
+
+void add_bitwise_expr(
+    struct nftnl_rule* raw,
+    uint32_t reg,
+    const void* mask,
+    uint32_t length)
+{
+    const std::array<uint8_t, 16> zero {};
+    auto* expr = allocate_expr("bitwise");
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_BITWISE_SREG, reg);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_BITWISE_DREG, reg);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_BITWISE_LEN, length);
+    nftnl_expr_set(expr, NFTNL_EXPR_BITWISE_MASK, mask, length);
+    nftnl_expr_set(expr, NFTNL_EXPR_BITWISE_XOR, zero.data(), length);
+    nftnl_rule_add_expr(raw, expr);
+}
+
+void add_verdict_expr(struct nftnl_rule* raw, Verdict verdict)
+{
+    auto* expr = allocate_expr("immediate");
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_IMM_DREG, NFT_REG_VERDICT);
+    nftnl_expr_set_u32(expr, NFTNL_EXPR_IMM_VERDICT, nft_verdict(verdict));
+    nftnl_rule_add_expr(raw, expr);
+}
+
+void add_comment(struct nftnl_rule* raw, const std::string& comment)
+{
+    constexpr uint8_t kRuleCommentType = 0;
+    NftUdataPtr udata(nftnl_udata_buf_alloc(NFT_USERDATA_MAXLEN));
+    if (!udata) {
+        throw Error("nftnl_udata_buf_alloc failed");
+    }
+
+    if (!nftnl_udata_put_strz(udata.get(), kRuleCommentType, comment.c_str())) {
+        throw Error("rule comment is too large for nftables userdata");
+    }
+
+    nftnl_rule_set_data(
+        raw,
+        NFTNL_RULE_USERDATA,
+        nftnl_udata_buf_data(udata.get()),
+        nftnl_udata_buf_len(udata.get()));
+}
+
+ParsedCidr parse_cidr(const Cidr& cidr)
+{
+    ParsedCidr parsed;
+    parsed.prefix = cidr.prefix;
+
+    if (inet_pton(AF_INET, cidr.address.c_str(), parsed.bytes.data()) == 1) {
+        parsed.address_family = AF_INET;
+        if (parsed.prefix > 32) {
+            throw Error("IPv4 CIDR prefix is larger than 32: " + cidr.address);
+        }
+        return parsed;
+    }
+
+    if (inet_pton(AF_INET6, cidr.address.c_str(), parsed.bytes.data()) == 1) {
+        parsed.address_family = AF_INET6;
+        if (parsed.prefix > 128) {
+            throw Error("IPv6 CIDR prefix is larger than 128: " + cidr.address);
+        }
+        return parsed;
+    }
+
+    throw Error("invalid IP address in CIDR: " + cidr.address);
+}
+
+std::array<uint8_t, 16> prefix_mask(int address_family, uint8_t prefix)
+{
+    const auto bytes = address_family == AF_INET ? 4 : 16;
+    std::array<uint8_t, 16> mask {};
+
+    for (int i = 0; i < bytes; ++i) {
+        if (prefix >= 8) {
+            mask[static_cast<size_t>(i)] = 0xff;
+            prefix -= 8;
+        } else if (prefix > 0) {
+            mask[static_cast<size_t>(i)] = static_cast<uint8_t>(0xff << (8 - prefix));
+            prefix = 0;
+        }
+    }
+
+    return mask;
+}
+
+std::array<uint8_t, 16> masked_address(const ParsedCidr& cidr)
+{
+    const auto bytes = cidr.address_family == AF_INET ? 4 : 16;
+    auto mask = prefix_mask(cidr.address_family, cidr.prefix);
+    auto out = cidr.bytes;
+
+    for (int i = 0; i < bytes; ++i) {
+        out[static_cast<size_t>(i)] &= mask[static_cast<size_t>(i)];
+    }
+
+    return out;
+}
+
+void add_nfproto_guard(struct nftnl_rule* raw, RegisterAllocator& registers, int address_family)
+{
+    const uint8_t nfproto = address_family == AF_INET ? NFPROTO_IPV4 : NFPROTO_IPV6;
+    const auto reg = registers.allocate();
+    add_meta_expr(raw, reg, NFT_META_NFPROTO);
+    add_cmp_expr(raw, reg, cmp_op_equal(), &nfproto, sizeof(nfproto));
+}
+
+void validate_rule_family(Family family, int address_family)
+{
+    if (family == Family::IPv4 && address_family != AF_INET) {
+        throw Error("IPv6 address used in an IPv4 rule");
+    }
+    if (family == Family::IPv6 && address_family != AF_INET6) {
+        throw Error("IPv4 address used in an IPv6 rule");
+    }
+    if (family == Family::Arp || family == Family::Bridge) {
+        throw UnsupportedError("ARP and bridge rule match encoding is not implemented");
+    }
+}
+
+void add_cidr_match(
+    struct nftnl_rule* raw,
+    RegisterAllocator& registers,
+    Family family,
+    const Cidr& cidr,
+    bool source)
+{
+    const auto parsed = parse_cidr(cidr);
+    validate_rule_family(family, parsed.address_family);
+
+    if (family == Family::Inet) {
+        add_nfproto_guard(raw, registers, parsed.address_family);
+    }
+
+    const auto reg = registers.allocate();
+    const auto length = parsed.address_family == AF_INET ? 4u : 16u;
+    const auto offset = parsed.address_family == AF_INET
+        ? (source ? offsetof(struct iphdr, saddr) : offsetof(struct iphdr, daddr))
+        : (source ? offsetof(struct ip6_hdr, ip6_src) : offsetof(struct ip6_hdr, ip6_dst));
+    const auto mask = prefix_mask(parsed.address_family, parsed.prefix);
+    const auto data = masked_address(parsed);
+
+    add_payload_expr(raw, reg, NFT_PAYLOAD_NETWORK_HEADER, static_cast<uint32_t>(offset), length);
+    if ((parsed.address_family == AF_INET && parsed.prefix != 32)
+        || (parsed.address_family == AF_INET6 && parsed.prefix != 128)) {
+        add_bitwise_expr(raw, reg, mask.data(), length);
+    }
+    add_cmp_expr(raw, reg, cmp_op_equal(), data.data(), length);
+}
+
+uint8_t protocol_number(L4Protocol protocol)
+{
+    switch (protocol) {
+    case L4Protocol::Tcp:
+        return IPPROTO_TCP;
+    case L4Protocol::Udp:
+        return IPPROTO_UDP;
+    case L4Protocol::Icmp:
+        return IPPROTO_ICMP;
+    case L4Protocol::Icmpv6:
+        return IPPROTO_ICMPV6;
+    }
+    return IPPROTO_TCP;
+}
+
+void validate_transport_family(Family family, L4Protocol protocol)
+{
+    if (family == Family::IPv4 && protocol == L4Protocol::Icmpv6) {
+        throw Error("ICMPv6 protocol used in an IPv4 rule");
+    }
+    if (family == Family::IPv6 && protocol == L4Protocol::Icmp) {
+        throw Error("ICMP protocol used in an IPv6 rule");
+    }
+    if (family == Family::Arp || family == Family::Bridge) {
+        throw UnsupportedError("ARP and bridge transport match encoding is not implemented");
+    }
+}
+
+void add_protocol_match(
+    struct nftnl_rule* raw,
+    RegisterAllocator& registers,
+    Family family,
+    L4Protocol protocol)
+{
+    validate_transport_family(family, protocol);
+
+    const auto reg = registers.allocate();
+    const auto proto = protocol_number(protocol);
+
+    if (family == Family::IPv4) {
+        add_payload_expr(raw, reg, NFT_PAYLOAD_NETWORK_HEADER, offsetof(struct iphdr, protocol), sizeof(proto));
+    } else if (family == Family::IPv6) {
+        add_payload_expr(raw, reg, NFT_PAYLOAD_NETWORK_HEADER, offsetof(struct ip6_hdr, ip6_nxt), sizeof(proto));
+    } else {
+        add_meta_expr(raw, reg, NFT_META_L4PROTO);
+    }
+
+    add_cmp_expr(raw, reg, cmp_op_equal(), &proto, sizeof(proto));
+}
+
+void add_port_cmp(
+    struct nftnl_rule* raw,
+    uint32_t reg,
+    const PortRange& range)
+{
+    if (range.first > range.last) {
+        throw Error("invalid port range: first port is greater than last port");
+    }
+
+    const uint16_t first = htons(range.first);
+    const uint16_t last = htons(range.last);
+
+    if (range.first == range.last) {
+        add_cmp_expr(raw, reg, cmp_op_equal(), &first, sizeof(first));
+    } else {
+        add_cmp_expr(raw, reg, cmp_op_greater_equal(), &first, sizeof(first));
+        add_cmp_expr(raw, reg, cmp_op_less_equal(), &last, sizeof(last));
+    }
+}
+
+void add_port_match(
+    struct nftnl_rule* raw,
+    RegisterAllocator& registers,
+    const PortRange& range,
+    bool source)
+{
+    const auto reg = registers.allocate();
+    add_payload_expr(raw, reg, NFT_PAYLOAD_TRANSPORT_HEADER, source ? 0u : 2u, sizeof(uint16_t));
+    add_port_cmp(raw, reg, range);
+}
+
+void add_ip_match(
+    struct nftnl_rule* raw,
+    RegisterAllocator& registers,
+    Family family,
+    const IpMatch& match)
+{
+    if (match.source) {
+        add_cidr_match(raw, registers, family, *match.source, true);
+    }
+    if (match.destination) {
+        add_cidr_match(raw, registers, family, *match.destination, false);
+    }
+}
+
+void add_transport_match(
+    struct nftnl_rule* raw,
+    RegisterAllocator& registers,
+    Family family,
+    const TransportMatch& match)
+{
+    add_protocol_match(raw, registers, family, match.protocol);
+
+    if ((match.source_port || match.destination_port)
+        && match.protocol != L4Protocol::Tcp
+        && match.protocol != L4Protocol::Udp) {
+        throw UnsupportedError("port matching is only supported for TCP and UDP");
+    }
+
+    if (match.source_port) {
+        add_port_match(raw, registers, *match.source_port, true);
+    }
+    if (match.destination_port) {
+        add_port_match(raw, registers, *match.destination_port, false);
+    }
+}
+
+void add_matches(struct nftnl_rule* raw, const Rule& rule)
+{
+    RegisterAllocator registers;
+
+    for (const auto& match : rule.matches) {
+        std::visit(
+            [&](const auto& typed_match) {
+                using T = std::decay_t<decltype(typed_match)>;
+                if constexpr (std::is_same_v<T, IpMatch>) {
+                    add_ip_match(raw, registers, rule.family, typed_match);
+                } else if constexpr (std::is_same_v<T, TransportMatch>) {
+                    add_transport_match(raw, registers, rule.family, typed_match);
+                }
+            },
+            match);
+    }
 }
 
 void create_table(const Table& table)
@@ -148,17 +544,54 @@ void create_chain(const Chain& chain)
     send_one(nlh, sequence);
 }
 
+NftRulePtr build_rule(const Rule& rule)
+{
+    if (rule.table.empty() || rule.chain.empty()) {
+        throw Error("rule table and chain must be set");
+    }
+
+    NftRulePtr raw(nftnl_rule_alloc());
+    if (raw == nullptr) {
+        throw Error("nftnl_rule_alloc failed");
+    }
+
+    nftnl_rule_set_str(raw.get(), NFTNL_RULE_TABLE, rule.table.c_str());
+    nftnl_rule_set_str(raw.get(), NFTNL_RULE_CHAIN, rule.chain.c_str());
+    nftnl_rule_set_u32(raw.get(), NFTNL_RULE_FAMILY, nft_family(rule.family));
+
+    if (rule.handle) {
+        nftnl_rule_set_u64(raw.get(), NFTNL_RULE_HANDLE, *rule.handle);
+    }
+    if (rule.comment) {
+        add_comment(raw.get(), *rule.comment);
+    }
+
+    add_matches(raw.get(), rule);
+    add_verdict_expr(raw.get(), rule.verdict);
+
+    return raw;
+}
+
 void create_rule(const Rule& rule)
 {
-    (void)rule;
-    throw UnsupportedError("rule expression encoding is not implemented yet");
+    auto raw = build_rule(rule);
+
+    char buffer[MNL_SOCKET_BUFFER_SIZE];
+    const auto sequence = linux_backend::next_sequence();
+    auto* nlh = nftnl_nlmsg_build_hdr(
+        buffer,
+        NFT_MSG_NEWRULE,
+        nft_family(rule.family),
+        NLM_F_CREATE | NLM_F_APPEND | NLM_F_ACK,
+        sequence);
+    nftnl_rule_nlmsg_build_payload(nlh, raw.get());
+    send_one(nlh, sequence);
 }
 
 void validate_supported(const Ruleset& ruleset)
 {
     for (const auto& rule : ruleset.rules) {
-        (void)nft_verdict(rule.verdict);
-        throw UnsupportedError("rule expression encoding is not implemented yet");
+        (void)build_rule(rule);
     }
 }
 

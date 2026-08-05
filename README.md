@@ -71,9 +71,16 @@ ctest --test-dir build
 ```
 
 Applying firewall rules requires the usual nftables privileges, normally `CAP_NET_ADMIN` or root.
+The nftables backend is Linux-only because it includes kernel Netfilter headers and links to `libnftnl`/`libmnl`.
 
 ## Current Backend Scope
 
-The scaffold implements the library boundary, table creation, chain creation, rule dump parsing for table/chain/handle metadata, and nftables event subscription. Rule expression encoding is intentionally centralized in `create_rule()` and currently rejects non-empty matches until payload/cmp/immediate expression builders are added.
+The backend implements the library boundary, table creation, chain creation, rule creation, rule dump parsing for table/chain/handle metadata, and nftables event subscription. Rule creation supports:
 
-That is the next focused step: add expression builders for `IpMatch`, `TransportMatch`, comments, and verdicts, then wire them into `create_rule()`.
+- IPv4 and IPv6 source/destination CIDR matches.
+- TCP, UDP, ICMP, and ICMPv6 protocol matches.
+- TCP and UDP source/destination port matches, including ranges.
+- `accept` and `drop` verdicts.
+- Rule comments through nftables userdata.
+
+Unsupported combinations fail before the ruleset is sent to the kernel, so a bad rule does not partially apply tables and chains first.

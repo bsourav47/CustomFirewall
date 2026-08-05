@@ -40,6 +40,8 @@ public:
     RuleBuilder& destination(std::string cidr);
     RuleBuilder& tcp();
     RuleBuilder& udp();
+    RuleBuilder& icmp();
+    RuleBuilder& icmpv6();
     RuleBuilder& source_port(uint16_t port);
     RuleBuilder& source_ports(uint16_t first, uint16_t last);
     RuleBuilder& destination_port(uint16_t port);
