@@ -1,0 +1,70 @@
+# Custom Firewall
+
+`custom_firewall` is a C++20 library facade for Linux nftables. The public API models tables, chains, rules, reads kernel state, applies rulesets, and subscribes to nftables change notifications.
+
+The Linux backend uses `libnftnl` and `libmnl`, the low-level Netfilter userspace APIs for the kernel `nf_tables` subsystem. If you meant a different library by `libfnftl`, rename the backend dependency and keep the same public API boundary.
+
+## Design
+
+- `include/custom_firewall/rule.hpp`: portable firewall domain model.
+- `include/custom_firewall/ruleset_builder.hpp`: fluent builder for constructing rulesets.
+- `include/custom_firewall/firewall.hpp`: public client API for apply, read, and watch.
+- `src/backend.hpp`: backend interface hidden from consumers.
+- `src/linux/nft_backend.cpp`: Linux nftables backend using libnftnl/libmnl.
+- `src/null_backend.cpp`: buildable fallback for non-Linux hosts.
+
+The intended flow is:
+
+1. Build a `Ruleset` with tables, chains, and rules.
+2. Call `FirewallClient::apply()` to send Netlink updates.
+3. Call `FirewallClient::read()` to dump kernel rules.
+4. Call `FirewallClient::watch()` to subscribe to nftables events.
+
+## Builder Usage
+
+```cpp
+#include <custom_firewall/firewall.hpp>
+#include <custom_firewall/ruleset_builder.hpp>
+
+using namespace custom_firewall;
+
+FirewallClient firewall;
+
+auto ruleset = RulesetBuilder {}
+    .table(Family::Inet, "cfw")
+    .base_chain(Family::Inet, "cfw", "input", ChainType::Filter, Hook::Input, 0, Policy::Drop)
+    .rule(Family::Inet, "cfw", "input")
+        .source("10.0.0.0/8")
+        .tcp()
+        .destination_port(443)
+        .accept()
+        .comment("allow internal https")
+        .add()
+    .build();
+
+firewall.apply(ruleset);
+```
+
+## Build On Linux
+
+Install dependencies:
+
+```sh
+sudo apt-get install build-essential cmake pkg-config libmnl-dev libnftnl-dev
+```
+
+Build:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+ctest --test-dir build
+```
+
+Applying firewall rules requires the usual nftables privileges, normally `CAP_NET_ADMIN` or root.
+
+## Current Backend Scope
+
+The scaffold implements the library boundary, table creation, chain creation, rule dump parsing for table/chain/handle metadata, and nftables event subscription. Rule expression encoding is intentionally centralized in `create_rule()` and currently rejects non-empty matches until payload/cmp/immediate expression builders are added.
+
+That is the next focused step: add expression builders for `IpMatch`, `TransportMatch`, comments, and verdicts, then wire them into `create_rule()`.
