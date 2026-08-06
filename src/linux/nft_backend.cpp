@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <type_traits>
@@ -133,13 +134,36 @@ struct ParsedCidr {
     uint8_t prefix = 0;
 };
 
-void send_one(const std::string& operation, struct nlmsghdr* nlh, uint32_t sequence)
+using BatchPayloadBuilder = std::function<void(struct nlmsghdr*)>;
+using BatchHeaderBuilder = std::function<struct nlmsghdr*(void*, uint32_t)>;
+
+void send_one(
+    const std::string& operation,
+    const BatchHeaderBuilder& build_header,
+    const BatchPayloadBuilder& build_payload)
 {
+    char buffer[MNL_SOCKET_BUFFER_SIZE];
+    auto* batch = mnl_nlmsg_batch_start(buffer, sizeof(buffer));
+    auto sequence = linux_backend::next_sequence();
+
+    nftnl_batch_begin(mnl_nlmsg_batch_current(batch), sequence++);
+    mnl_nlmsg_batch_next(batch);
+
+    const auto operation_sequence = sequence++;
+    auto* nlh = build_header(mnl_nlmsg_batch_current(batch), operation_sequence);
+    build_payload(nlh);
+    mnl_nlmsg_batch_next(batch);
+
+    nftnl_batch_end(mnl_nlmsg_batch_current(batch), sequence++);
+    mnl_nlmsg_batch_next(batch);
+
     NetlinkSocket socket;
     socket.bind();
-    socket.send(nlh, nlh->nlmsg_len);
+    socket.send(mnl_nlmsg_batch_head(batch), mnl_nlmsg_batch_size(batch));
+    mnl_nlmsg_batch_stop(batch);
+
     try {
-        linux_backend::check_ack(socket, sequence);
+        linux_backend::check_ack(socket, operation_sequence);
     } catch (const SystemError& error) {
         throw SystemError(operation, error.code());
     }
@@ -478,17 +502,20 @@ void create_table(const Table& table)
     nftnl_table_set_str(raw, NFTNL_TABLE_NAME, table.name.c_str());
     nftnl_table_set_u32(raw, NFTNL_TABLE_FAMILY, nft_family(table.family));
 
-    char buffer[MNL_SOCKET_BUFFER_SIZE];
-    const auto sequence = linux_backend::next_sequence();
-    auto* nlh = nftnl_table_nlmsg_build_hdr(
-        buffer,
-        NFT_MSG_NEWTABLE,
-        nft_family(table.family),
-        NLM_F_CREATE | NLM_F_ACK,
-        sequence);
-    nftnl_table_nlmsg_build_payload(nlh, raw);
+    send_one(
+        "create table " + to_string(table.family) + " " + table.name,
+        [&](void* buffer, uint32_t sequence) {
+            return nftnl_table_nlmsg_build_hdr(
+                buffer,
+                NFT_MSG_NEWTABLE,
+                nft_family(table.family),
+                NLM_F_CREATE | NLM_F_ACK,
+                sequence);
+        },
+        [&](struct nlmsghdr* nlh) {
+            nftnl_table_nlmsg_build_payload(nlh, raw);
+        });
     nftnl_table_free(raw);
-    send_one("create table " + to_string(table.family) + " " + table.name, nlh, sequence);
 }
 
 void create_chain(const Chain& chain)
@@ -515,17 +542,20 @@ void create_chain(const Chain& chain)
         nftnl_chain_set_u32(raw, NFTNL_CHAIN_POLICY, nft_policy(*chain.policy));
     }
 
-    char buffer[MNL_SOCKET_BUFFER_SIZE];
-    const auto sequence = linux_backend::next_sequence();
-    auto* nlh = nftnl_chain_nlmsg_build_hdr(
-        buffer,
-        NFT_MSG_NEWCHAIN,
-        nft_family(chain.family),
-        NLM_F_CREATE | NLM_F_ACK,
-        sequence);
-    nftnl_chain_nlmsg_build_payload(nlh, raw);
+    send_one(
+        "create chain " + to_string(chain.family) + " " + chain.table + " " + chain.name,
+        [&](void* buffer, uint32_t sequence) {
+            return nftnl_chain_nlmsg_build_hdr(
+                buffer,
+                NFT_MSG_NEWCHAIN,
+                nft_family(chain.family),
+                NLM_F_CREATE | NLM_F_ACK,
+                sequence);
+        },
+        [&](struct nlmsghdr* nlh) {
+            nftnl_chain_nlmsg_build_payload(nlh, raw);
+        });
     nftnl_chain_free(raw);
-    send_one("create chain " + to_string(chain.family) + " " + chain.table + " " + chain.name, nlh, sequence);
 }
 
 NftRulePtr build_rule(const Rule& rule)
@@ -560,16 +590,19 @@ void create_rule(const Rule& rule)
 {
     auto raw = build_rule(rule);
 
-    char buffer[MNL_SOCKET_BUFFER_SIZE];
-    const auto sequence = linux_backend::next_sequence();
-    auto* nlh = nftnl_rule_nlmsg_build_hdr(
-        buffer,
-        NFT_MSG_NEWRULE,
-        nft_family(rule.family),
-        NLM_F_CREATE | NLM_F_APPEND | NLM_F_ACK,
-        sequence);
-    nftnl_rule_nlmsg_build_payload(nlh, raw.get());
-    send_one("create rule " + to_string(rule.family) + " " + rule.table + " " + rule.chain, nlh, sequence);
+    send_one(
+        "create rule " + to_string(rule.family) + " " + rule.table + " " + rule.chain,
+        [&](void* buffer, uint32_t sequence) {
+            return nftnl_rule_nlmsg_build_hdr(
+                buffer,
+                NFT_MSG_NEWRULE,
+                nft_family(rule.family),
+                NLM_F_CREATE | NLM_F_APPEND | NLM_F_ACK,
+                sequence);
+        },
+        [&](struct nlmsghdr* nlh) {
+            nftnl_rule_nlmsg_build_payload(nlh, raw.get());
+        });
 }
 
 void validate_supported(const Ruleset& ruleset)
