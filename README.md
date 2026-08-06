@@ -110,6 +110,23 @@ sudo iptables -D INPUT -p icmp -s 127.0.0.1 -j ACCEPT -m comment --comment "ipta
 sudo nft delete rule ip filter INPUT handle <handle-from-nft-list-output>
 ```
 
+## Monitor Example
+
+Run the monitor in one terminal:
+
+```sh
+sudo ./build/custom_firewall_monitor_rules
+```
+
+In another terminal, add or delete rules with `iptables-nft`, `nft`, or the example apps:
+
+```sh
+sudo iptables -I INPUT 1 -p icmp -s 127.0.0.1 -j ACCEPT
+sudo iptables -D INPUT -p icmp -s 127.0.0.1 -j ACCEPT
+```
+
+The monitor prints rule create/delete events with family, table, chain, and handle when the kernel includes it.
+
 ## Current Backend Scope
 
 The backend implements the library boundary, table creation, chain creation, rule creation, rule dump parsing for table/chain/handle metadata, and nftables event subscription. Rule creation supports:

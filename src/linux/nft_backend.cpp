@@ -612,6 +612,24 @@ void validate_supported(const Ruleset& ruleset)
     }
 }
 
+Family parse_family(uint32_t family)
+{
+    switch (family) {
+    case NFPROTO_INET:
+        return Family::Inet;
+    case NFPROTO_IPV4:
+        return Family::IPv4;
+    case NFPROTO_IPV6:
+        return Family::IPv6;
+    case NFPROTO_BRIDGE:
+        return Family::Bridge;
+    case NFPROTO_ARP:
+        return Family::Arp;
+    default:
+        return Family::Inet;
+    }
+}
+
 Rule parse_rule(const struct nlmsghdr* nlh)
 {
     Rule out;
@@ -633,6 +651,9 @@ Rule parse_rule(const struct nlmsghdr* nlh)
     }
     if (nftnl_rule_is_set(raw, NFTNL_RULE_HANDLE)) {
         out.handle = nftnl_rule_get_u64(raw, NFTNL_RULE_HANDLE);
+    }
+    if (nftnl_rule_is_set(raw, NFTNL_RULE_FAMILY)) {
+        out.family = parse_family(nftnl_rule_get_u32(raw, NFTNL_RULE_FAMILY));
     }
 
     nftnl_rule_free(raw);
