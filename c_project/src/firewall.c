@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 static char g_error[256];
+static int g_last_errno;
 static volatile sig_atomic_t g_monitor_running = 1;
 
 const char* cfw_last_error(void)
@@ -33,6 +34,8 @@ const char* cfw_last_error(void)
 
 static int fail_msg(const char* format, ...)
 {
+    g_last_errno = 0;
+
     va_list args;
     va_start(args, format);
     vsnprintf(g_error, sizeof(g_error), format, args);
@@ -42,8 +45,14 @@ static int fail_msg(const char* format, ...)
 
 static int fail_errno(const char* operation)
 {
+    g_last_errno = errno;
     snprintf(g_error, sizeof(g_error), "%s: %s", operation, strerror(errno));
     return -1;
+}
+
+static int last_errno_is(int value)
+{
+    return g_last_errno == value;
 }
 
 const char* cfw_family_name(cfw_family_t family)
@@ -673,6 +682,44 @@ int cfw_add_rule(const cfw_rule_t* rule)
     return ret;
 }
 
+int cfw_apply_rule(const cfw_rule_t* rule, const cfw_apply_options_t* options)
+{
+    cfw_apply_options_t defaults;
+
+    if (rule == NULL) {
+        return fail_msg("rule must be set");
+    }
+
+    if (options == NULL) {
+        memset(&defaults, 0, sizeof(defaults));
+        defaults.chain_hook = CFW_HOOK_INPUT;
+        defaults.chain_priority = 0;
+        defaults.chain_policy = CFW_POLICY_ACCEPT;
+        options = &defaults;
+    }
+
+    if (options->ensure_table) {
+        if (cfw_create_table(rule->family, rule->table) < 0 && !last_errno_is(EEXIST)) {
+            return -1;
+        }
+    }
+
+    if (options->ensure_chain) {
+        if (cfw_create_base_chain(
+                rule->family,
+                rule->table,
+                rule->chain,
+                options->chain_hook,
+                options->chain_priority,
+                options->chain_policy) < 0
+            && !last_errno_is(EEXIST)) {
+            return -1;
+        }
+    }
+
+    return cfw_add_rule(rule);
+}
+
 typedef struct read_context {
     const char* table;
     const char* chain;
@@ -869,4 +916,3 @@ int cfw_monitor_rules(cfw_rule_event_handler_t handler, void* user_data)
     mnl_socket_close(socket);
     return 0;
 }
-

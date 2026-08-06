@@ -12,6 +12,8 @@ cmake --build build
 
 ## Apply Disposable Ruleset
 
+The apply helper can create the missing table and base chain before adding rules.
+
 ```sh
 sudo ./build/cfw_c_apply_test
 sudo nft list table ip cfw_c_test
@@ -20,7 +22,9 @@ sudo nft delete table ip cfw_c_test
 
 ## Add Rule To iptables-nft Filter INPUT
 
-Seed the `ip filter INPUT` chain:
+The app can append to the standard `ip filter INPUT` chain. If the table or chain is missing, it creates them before adding the rule.
+
+Optional seed rule:
 
 ```sh
 sudo iptables -I INPUT 1 -p icmp -s 127.0.0.1 -j ACCEPT -m comment --comment "iptables-nft seed rule"
@@ -47,4 +51,3 @@ Trigger events in another terminal:
 sudo iptables -I INPUT 1 -p icmp -s 127.0.0.1 -j ACCEPT
 sudo iptables -D INPUT -p icmp -s 127.0.0.1 -j ACCEPT
 ```
-

@@ -66,6 +66,14 @@ typedef struct cfw_rule {
     const char* comment;
 } cfw_rule_t;
 
+typedef struct cfw_apply_options {
+    int ensure_table;
+    int ensure_chain;
+    cfw_hook_t chain_hook;
+    int chain_priority;
+    cfw_policy_t chain_policy;
+} cfw_apply_options_t;
+
 typedef struct cfw_rule_event {
     cfw_change_kind_t kind;
     cfw_family_t family;
@@ -90,10 +98,10 @@ int cfw_create_base_chain(
     int priority,
     cfw_policy_t policy);
 int cfw_add_rule(const cfw_rule_t* rule);
+int cfw_apply_rule(const cfw_rule_t* rule, const cfw_apply_options_t* options);
 int cfw_read_rules(cfw_family_t family, const char* table, const char* chain);
 int cfw_monitor_rules(cfw_rule_event_handler_t handler, void* user_data);
 
 #ifdef __cplusplus
 }
 #endif
-
