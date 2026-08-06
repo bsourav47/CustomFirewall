@@ -133,25 +133,16 @@ struct ParsedCidr {
     uint8_t prefix = 0;
 };
 
-struct RegisterAllocator {
-    uint32_t next = NFT_REG_1;
-
-    uint32_t allocate()
-    {
-        if (next > NFT_REG_4) {
-            throw UnsupportedError("rule requires more nftables registers than this encoder supports");
-        }
-
-        return next++;
-    }
-};
-
-void send_one(struct nlmsghdr* nlh, uint32_t sequence)
+void send_one(const std::string& operation, struct nlmsghdr* nlh, uint32_t sequence)
 {
     NetlinkSocket socket;
     socket.bind();
     socket.send(nlh, nlh->nlmsg_len);
-    linux_backend::check_ack(socket, sequence);
+    try {
+        linux_backend::check_ack(socket, sequence);
+    } catch (const SystemError& error) {
+        throw SystemError(operation, error.code());
+    }
 }
 
 struct nftnl_expr* allocate_expr(const char* name)
@@ -298,10 +289,10 @@ std::array<uint8_t, 16> masked_address(const ParsedCidr& cidr)
     return out;
 }
 
-void add_nfproto_guard(struct nftnl_rule* raw, RegisterAllocator& registers, int address_family)
+void add_nfproto_guard(struct nftnl_rule* raw, int address_family)
 {
     const uint8_t nfproto = address_family == AF_INET ? NFPROTO_IPV4 : NFPROTO_IPV6;
-    const auto reg = registers.allocate();
+    const auto reg = NFT_REG_1;
     add_meta_expr(raw, reg, NFT_META_NFPROTO);
     add_cmp_expr(raw, reg, cmp_op_equal(), &nfproto, sizeof(nfproto));
 }
@@ -321,7 +312,6 @@ void validate_rule_family(Family family, int address_family)
 
 void add_cidr_match(
     struct nftnl_rule* raw,
-    RegisterAllocator& registers,
     Family family,
     const Cidr& cidr,
     bool source)
@@ -330,10 +320,10 @@ void add_cidr_match(
     validate_rule_family(family, parsed.address_family);
 
     if (family == Family::Inet) {
-        add_nfproto_guard(raw, registers, parsed.address_family);
+        add_nfproto_guard(raw, parsed.address_family);
     }
 
-    const auto reg = registers.allocate();
+    const auto reg = NFT_REG_1;
     const auto length = parsed.address_family == AF_INET ? 4u : 16u;
     const auto offset = parsed.address_family == AF_INET
         ? (source ? offsetof(struct iphdr, saddr) : offsetof(struct iphdr, daddr))
@@ -379,13 +369,12 @@ void validate_transport_family(Family family, L4Protocol protocol)
 
 void add_protocol_match(
     struct nftnl_rule* raw,
-    RegisterAllocator& registers,
     Family family,
     L4Protocol protocol)
 {
     validate_transport_family(family, protocol);
 
-    const auto reg = registers.allocate();
+    const auto reg = NFT_REG_1;
     const auto proto = protocol_number(protocol);
 
     if (family == Family::IPv4) {
@@ -421,36 +410,33 @@ void add_port_cmp(
 
 void add_port_match(
     struct nftnl_rule* raw,
-    RegisterAllocator& registers,
     const PortRange& range,
     bool source)
 {
-    const auto reg = registers.allocate();
+    const auto reg = NFT_REG_1;
     add_payload_expr(raw, reg, NFT_PAYLOAD_TRANSPORT_HEADER, source ? 0u : 2u, sizeof(uint16_t));
     add_port_cmp(raw, reg, range);
 }
 
 void add_ip_match(
     struct nftnl_rule* raw,
-    RegisterAllocator& registers,
     Family family,
     const IpMatch& match)
 {
     if (match.source) {
-        add_cidr_match(raw, registers, family, *match.source, true);
+        add_cidr_match(raw, family, *match.source, true);
     }
     if (match.destination) {
-        add_cidr_match(raw, registers, family, *match.destination, false);
+        add_cidr_match(raw, family, *match.destination, false);
     }
 }
 
 void add_transport_match(
     struct nftnl_rule* raw,
-    RegisterAllocator& registers,
     Family family,
     const TransportMatch& match)
 {
-    add_protocol_match(raw, registers, family, match.protocol);
+    add_protocol_match(raw, family, match.protocol);
 
     if ((match.source_port || match.destination_port)
         && match.protocol != L4Protocol::Tcp
@@ -459,25 +445,23 @@ void add_transport_match(
     }
 
     if (match.source_port) {
-        add_port_match(raw, registers, *match.source_port, true);
+        add_port_match(raw, *match.source_port, true);
     }
     if (match.destination_port) {
-        add_port_match(raw, registers, *match.destination_port, false);
+        add_port_match(raw, *match.destination_port, false);
     }
 }
 
 void add_matches(struct nftnl_rule* raw, const Rule& rule)
 {
-    RegisterAllocator registers;
-
     for (const auto& match : rule.matches) {
         std::visit(
             [&](const auto& typed_match) {
                 using T = std::decay_t<decltype(typed_match)>;
                 if constexpr (std::is_same_v<T, IpMatch>) {
-                    add_ip_match(raw, registers, rule.family, typed_match);
+                    add_ip_match(raw, rule.family, typed_match);
                 } else if constexpr (std::is_same_v<T, TransportMatch>) {
-                    add_transport_match(raw, registers, rule.family, typed_match);
+                    add_transport_match(raw, rule.family, typed_match);
                 }
             },
             match);
@@ -504,7 +488,7 @@ void create_table(const Table& table)
         sequence);
     nftnl_table_nlmsg_build_payload(nlh, raw);
     nftnl_table_free(raw);
-    send_one(nlh, sequence);
+    send_one("create table " + to_string(table.family) + " " + table.name, nlh, sequence);
 }
 
 void create_chain(const Chain& chain)
@@ -541,7 +525,7 @@ void create_chain(const Chain& chain)
         sequence);
     nftnl_chain_nlmsg_build_payload(nlh, raw);
     nftnl_chain_free(raw);
-    send_one(nlh, sequence);
+    send_one("create chain " + to_string(chain.family) + " " + chain.table + " " + chain.name, nlh, sequence);
 }
 
 NftRulePtr build_rule(const Rule& rule)
@@ -585,7 +569,7 @@ void create_rule(const Rule& rule)
         NLM_F_CREATE | NLM_F_APPEND | NLM_F_ACK,
         sequence);
     nftnl_rule_nlmsg_build_payload(nlh, raw.get());
-    send_one(nlh, sequence);
+    send_one("create rule " + to_string(rule.family) + " " + rule.table + " " + rule.chain, nlh, sequence);
 }
 
 void validate_supported(const Ruleset& ruleset)

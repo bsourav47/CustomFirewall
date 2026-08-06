@@ -75,12 +75,12 @@ The nftables backend is Linux-only because it includes kernel Netfilter headers 
 
 ## Runtime Example
 
-The example app creates a disposable `inet cfw_test` table with an `output` chain and two DNS allow rules.
+The example app creates a disposable `ip cfw_test` table with an `output` chain and two DNS allow rules.
 
 ```sh
 sudo ./build/custom_firewall_apply_example
-sudo nft list table inet cfw_test
-sudo nft delete table inet cfw_test
+sudo nft list table ip cfw_test
+sudo nft delete table ip cfw_test
 ```
 
 Run it only on a host where changing nftables state is acceptable.
