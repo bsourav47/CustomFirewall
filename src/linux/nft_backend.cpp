@@ -480,7 +480,7 @@ void create_table(const Table& table)
 
     char buffer[MNL_SOCKET_BUFFER_SIZE];
     const auto sequence = linux_backend::next_sequence();
-    auto* nlh = nftnl_nlmsg_build_hdr(
+    auto* nlh = nftnl_table_nlmsg_build_hdr(
         buffer,
         NFT_MSG_NEWTABLE,
         nft_family(table.family),
@@ -517,7 +517,7 @@ void create_chain(const Chain& chain)
 
     char buffer[MNL_SOCKET_BUFFER_SIZE];
     const auto sequence = linux_backend::next_sequence();
-    auto* nlh = nftnl_nlmsg_build_hdr(
+    auto* nlh = nftnl_chain_nlmsg_build_hdr(
         buffer,
         NFT_MSG_NEWCHAIN,
         nft_family(chain.family),
@@ -562,7 +562,7 @@ void create_rule(const Rule& rule)
 
     char buffer[MNL_SOCKET_BUFFER_SIZE];
     const auto sequence = linux_backend::next_sequence();
-    auto* nlh = nftnl_nlmsg_build_hdr(
+    auto* nlh = nftnl_rule_nlmsg_build_hdr(
         buffer,
         NFT_MSG_NEWRULE,
         nft_family(rule.family),
@@ -664,7 +664,7 @@ public:
         const auto sequence = linux_backend::next_sequence();
 
         char buffer[MNL_SOCKET_BUFFER_SIZE];
-        auto* nlh = nftnl_nlmsg_build_hdr(
+        auto* nlh = nftnl_rule_nlmsg_build_hdr(
             buffer,
             NFT_MSG_GETRULE,
             nft_family(family),
