@@ -1,7 +1,8 @@
 @startuml
-title Custom Firewall - Ruleset Build, Apply, Read, and Watch
+title Custom Firewall - Apply, Read, and Monitor Sequences
 
 actor Application as App
+actor "iptables-nft" as Iptables
 participant RulesetBuilder as Builder
 participant RuleBuilder as RuleBuilder
 participant FirewallClient as Client
@@ -13,18 +14,18 @@ participant "Linux nf_tables" as Kernel
 
 == Build ruleset ==
 
-App -> Builder : table(Family::Inet, "cfw")
+App -> Builder : table(Family::IPv4, "cfw_test")
 Builder --> App : RulesetBuilder&
-App -> Builder : base_chain(..., Hook::Input, Policy::Drop)
+App -> Builder : base_chain(..., Hook::Output, Policy::Accept)
 Builder --> App : RulesetBuilder&
-App -> Builder : rule(Family::Inet, "cfw", "input")
+App -> Builder : rule(Family::IPv4, "cfw_test", "output")
 Builder -> RuleBuilder : create
 Builder --> App : RuleBuilder
-App -> RuleBuilder : source("10.0.0.0/8")
+App -> RuleBuilder : destination("1.1.1.1/32")
 RuleBuilder --> App : RuleBuilder&
-App -> RuleBuilder : tcp()
+App -> RuleBuilder : udp()
 RuleBuilder --> App : RuleBuilder&
-App -> RuleBuilder : destination_port(443)
+App -> RuleBuilder : destination_port(53)
 RuleBuilder --> App : RuleBuilder&
 App -> RuleBuilder : accept()
 RuleBuilder --> App : RuleBuilder&
@@ -34,34 +35,75 @@ Builder --> App : RulesetBuilder&
 App -> Builder : build()
 Builder --> App : Ruleset
 
-== Apply ruleset ==
+== Apply ruleset with nftables transaction batches ==
 
 App -> Client : apply(ruleset)
 Client -> Backend : apply(ruleset)
 Backend -> Nft : virtual dispatch
 Nft -> Nft : validate_supported(ruleset)
 
-alt supported tables/chains only
-  loop tables
-    Nft -> NftLibs : nftnl_table_*()
-    Nft -> Socket : send(netlink message)
-    Socket -> NftLibs : mnl_socket_sendto()
-    NftLibs -> Kernel : NFT_MSG_NEWTABLE
-    Kernel --> NftLibs : ACK
-    NftLibs --> Socket : recv ACK
-  end
-  loop chains
-    Nft -> NftLibs : nftnl_chain_*()
-    Nft -> Socket : send(netlink message)
-    Socket -> NftLibs : mnl_socket_sendto()
-    NftLibs -> Kernel : NFT_MSG_NEWCHAIN
-    Kernel --> NftLibs : ACK
-    NftLibs --> Socket : recv ACK
-  end
-else rule expressions requested
-  Nft --> Client : UnsupportedError
-  Client --> App : exception
+loop tables
+  Nft -> NftLibs : nftnl_table_nlmsg_build_hdr()
+  Nft -> NftLibs : nftnl_table_nlmsg_build_payload()
+  Nft -> NftLibs : nftnl_batch_begin()
+  Nft -> NftLibs : NFT_MSG_NEWTABLE
+  Nft -> NftLibs : nftnl_batch_end()
+  Nft -> Socket : send(batch)
+  Socket -> NftLibs : mnl_socket_sendto()
+  NftLibs -> Kernel : transaction batch
+  Kernel --> NftLibs : ACK
+  NftLibs --> Socket : recv ACK
 end
+
+loop chains
+  Nft -> NftLibs : nftnl_chain_nlmsg_build_hdr()
+  Nft -> NftLibs : nftnl_chain_nlmsg_build_payload()
+  Nft -> NftLibs : nftnl_batch_begin()
+  Nft -> NftLibs : NFT_MSG_NEWCHAIN
+  Nft -> NftLibs : nftnl_batch_end()
+  Nft -> Socket : send(batch)
+  Socket -> NftLibs : mnl_socket_sendto()
+  NftLibs -> Kernel : transaction batch
+  Kernel --> NftLibs : ACK
+  NftLibs --> Socket : recv ACK
+end
+
+loop rules
+  Nft -> Nft : build_rule(rule)
+  Nft -> NftLibs : payload/meta/cmp/immediate expressions
+  Nft -> NftLibs : nftnl_rule_nlmsg_build_hdr()
+  Nft -> NftLibs : nftnl_rule_nlmsg_build_payload()
+  Nft -> NftLibs : nftnl_batch_begin()
+  Nft -> NftLibs : NFT_MSG_NEWRULE
+  Nft -> NftLibs : nftnl_batch_end()
+  Nft -> Socket : send(batch)
+  Socket -> NftLibs : mnl_socket_sendto()
+  NftLibs -> Kernel : transaction batch
+  Kernel --> NftLibs : ACK
+  NftLibs --> Socket : recv ACK
+end
+
+Nft --> Client : return
+Client --> App : return
+
+== Append rule to iptables-nft filter/INPUT ==
+
+Iptables -> Kernel : create ip filter INPUT seed rule
+Kernel --> Iptables : rule handle
+
+App -> Builder : rule(Family::IPv4, "filter", "INPUT")
+App -> RuleBuilder : source("127.0.0.1/32")
+App -> RuleBuilder : tcp().destination_port(65535).accept().add()
+App -> Client : apply(ruleset with rule only)
+Client -> Backend : apply(ruleset)
+Backend -> Nft : virtual dispatch
+Nft -> Nft : build_rule(rule)
+Nft -> NftLibs : encode expressions
+Nft -> Socket : send(NFT_MSG_NEWRULE batch)
+Socket -> Kernel : append to ip filter INPUT
+Kernel --> Socket : ACK
+Socket --> Nft : ACK
+Nft --> App : return
 
 == Read rules ==
 
@@ -78,19 +120,26 @@ Nft -> Nft : parse_rule()
 Nft --> Client : vector<Rule>
 Client --> App : vector<Rule>
 
-== Watch changes ==
+== Monitor rule changes ==
 
 App -> Client : watch(options, handler)
 Client -> Backend : watch(options, handler)
 Backend -> Nft : virtual dispatch
 Nft -> Socket : bind(NFNLGRP_NFTABLES)
+Nft -> Socket : set_receive_timeout()
 
 loop until stop_watch()
-  Kernel --> NftLibs : nftables event
+  Iptables -> Kernel : add/delete rule
+  Kernel --> NftLibs : multicast nftables event
   NftLibs --> Socket : recv event
   Socket --> Nft : event buffer
   Nft -> Nft : event_callback()
-  Nft -> App : handler(RuleChange)
+  alt NFT_MSG_NEWRULE or NFT_MSG_DELRULE
+    Nft -> Nft : parse_rule()
+    Nft -> App : handler(RuleChange)
+  else non-rule event
+    Nft -> Nft : ignore
+  end
 end
 
 App -> Client : stop_watch()
