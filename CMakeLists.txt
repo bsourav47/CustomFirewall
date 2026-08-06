@@ -50,4 +50,7 @@ endif()
 if(CUSTOM_FIREWALL_BUILD_EXAMPLES)
     add_executable(custom_firewall_apply_example examples/apply_test_ruleset.cpp)
     target_link_libraries(custom_firewall_apply_example PRIVATE custom_firewall)
+
+    add_executable(custom_firewall_add_filter_input_rule examples/add_filter_input_rule.cpp)
+    target_link_libraries(custom_firewall_add_filter_input_rule PRIVATE custom_firewall)
 endif()

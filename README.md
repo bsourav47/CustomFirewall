@@ -85,6 +85,31 @@ sudo nft delete table ip cfw_test
 
 Run it only on a host where changing nftables state is acceptable.
 
+## iptables-nft Interop Example
+
+Create the standard `ip filter INPUT` chain through `iptables-nft`, then append another rule to the same table and chain through this library:
+
+```sh
+sudo iptables -I INPUT 1 -p icmp -s 127.0.0.1 -j ACCEPT -m comment --comment "iptables-nft seed rule"
+sudo nft list chain ip filter INPUT
+
+sudo ./build/custom_firewall_add_filter_input_rule
+sudo nft list chain ip filter INPUT
+```
+
+The app appends:
+
+```nft
+ip saddr 127.0.0.1 tcp dport 65535 accept
+```
+
+Clean up both rules with:
+
+```sh
+sudo iptables -D INPUT -p icmp -s 127.0.0.1 -j ACCEPT -m comment --comment "iptables-nft seed rule"
+sudo nft delete rule ip filter INPUT handle <handle-from-nft-list-output>
+```
+
 ## Current Backend Scope
 
 The backend implements the library boundary, table creation, chain creation, rule creation, rule dump parsing for table/chain/handle metadata, and nftables event subscription. Rule creation supports:
