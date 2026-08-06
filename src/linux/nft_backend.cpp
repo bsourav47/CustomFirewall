@@ -680,7 +680,7 @@ int event_callback(const struct nlmsghdr* nlh, void* data)
         change.kind = ChangeKind::Deleted;
         change.rule = parse_rule(nlh);
     } else {
-        change.kind = ChangeKind::Unknown;
+        return MNL_CB_OK;
     }
 
     (*handler)(change);
