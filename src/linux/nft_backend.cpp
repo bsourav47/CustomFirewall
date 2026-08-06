@@ -135,7 +135,7 @@ struct ParsedCidr {
 };
 
 using BatchPayloadBuilder = std::function<void(struct nlmsghdr*)>;
-using BatchHeaderBuilder = std::function<struct nlmsghdr*(void*, uint32_t)>;
+using BatchHeaderBuilder = std::function<struct nlmsghdr*(char*, uint32_t)>;
 
 void send_one(
     const std::string& operation,
@@ -146,15 +146,15 @@ void send_one(
     auto* batch = mnl_nlmsg_batch_start(buffer, sizeof(buffer));
     auto sequence = linux_backend::next_sequence();
 
-    nftnl_batch_begin(mnl_nlmsg_batch_current(batch), sequence++);
+    nftnl_batch_begin(static_cast<char*>(mnl_nlmsg_batch_current(batch)), sequence++);
     mnl_nlmsg_batch_next(batch);
 
     const auto operation_sequence = sequence++;
-    auto* nlh = build_header(mnl_nlmsg_batch_current(batch), operation_sequence);
+    auto* nlh = build_header(static_cast<char*>(mnl_nlmsg_batch_current(batch)), operation_sequence);
     build_payload(nlh);
     mnl_nlmsg_batch_next(batch);
 
-    nftnl_batch_end(mnl_nlmsg_batch_current(batch), sequence++);
+    nftnl_batch_end(static_cast<char*>(mnl_nlmsg_batch_current(batch)), sequence++);
     mnl_nlmsg_batch_next(batch);
 
     NetlinkSocket socket;
@@ -504,7 +504,7 @@ void create_table(const Table& table)
 
     send_one(
         "create table " + to_string(table.family) + " " + table.name,
-        [&](void* buffer, uint32_t sequence) {
+        [&](char* buffer, uint32_t sequence) {
             return nftnl_table_nlmsg_build_hdr(
                 buffer,
                 NFT_MSG_NEWTABLE,
@@ -544,7 +544,7 @@ void create_chain(const Chain& chain)
 
     send_one(
         "create chain " + to_string(chain.family) + " " + chain.table + " " + chain.name,
-        [&](void* buffer, uint32_t sequence) {
+        [&](char* buffer, uint32_t sequence) {
             return nftnl_chain_nlmsg_build_hdr(
                 buffer,
                 NFT_MSG_NEWCHAIN,
@@ -592,7 +592,7 @@ void create_rule(const Rule& rule)
 
     send_one(
         "create rule " + to_string(rule.family) + " " + rule.table + " " + rule.chain,
-        [&](void* buffer, uint32_t sequence) {
+        [&](char* buffer, uint32_t sequence) {
             return nftnl_rule_nlmsg_build_hdr(
                 buffer,
                 NFT_MSG_NEWRULE,
